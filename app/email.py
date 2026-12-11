@@ -136,13 +136,14 @@ def _short_day(when: datetime) -> str:
     return f"{when.day} {when:%B}"
 
 
-FREE_MONTH_REASON = "You’re getting this because your free month of vournal Plus is ending."
+FREE_MONTH_REASON = "You’re getting this because your free trial of vournal Plus is ending."
 
 
 async def send_free_month_ending(
     to: str, ends_at: datetime, days_left: int, *, renews: bool, billed_by: str, manage_url: str
 ) -> bool:
-    """A few days before a free month of Plus ends (owner 2026-11-24). `ends_at` is already in
+    """A few days before a free trial of Plus ends (owner 2026-11-24; a week from 2026-12-13, so the
+    wording names no length). `ends_at` is already in
     the person's time zone. Two versions: it will renew, or they cancelled."""
     in_days = "tomorrow" if days_left == 1 else f"in {days_left} days"
     day, short = _day(ends_at), _short_day(ends_at)
@@ -154,11 +155,11 @@ async def send_free_month_ending(
             if apple else "use the link below."
         )
         html, text = render(
-            title=f"Your free month ends {in_days}",
+            title=f"Your free trial ends {in_days}",
             eyebrow="vournal Plus",
             preheader=f"On {short} it becomes $9.99 a month, billed by {'Apple' if apple else 'Paddle'}.",
             blocks=[
-                P(f"Your free month of vournal Plus ends on {day}. After that, "
+                P(f"Your free trial of vournal Plus ends on {day}. After that, "
                   + ("Apple bills you every month until you cancel." if apple else "you’re billed every month until you cancel.")),
                 Facts([
                     ("Free until", day),
@@ -173,7 +174,7 @@ async def send_free_month_ending(
             ],
             reason=FREE_MONTH_REASON,
         )
-        return await _send(to, f"Your free month of vournal Plus ends {in_days}", html, text)
+        return await _send(to, f"Your free trial of vournal Plus ends {in_days}", html, text)
 
     html, text = render(
         title=f"Plus ends on {ends_at:%A}",
@@ -218,11 +219,11 @@ async def send_web_checkout_open(to: str) -> bool:
     html, text = render(
         title="Plus is on the web now",
         eyebrow="vournal Plus",
-        preheader="Start with a free month on life.vournal.app.",
+        preheader="Start with a free week on life.vournal.app.",
         blocks=[
             P("You asked us to tell you when you could subscribe on life.vournal.app. You can now."),
-            P("Start with a free month: nothing is charged for the first month, then it’s $9.99 a month until you cancel.", gap=12),
-            Button("Start my free month", "https://life.vournal.app"),
+            P("Start with a free week: nothing is charged for the first week, then it’s $9.99 a month until you cancel.", gap=12),
+            Button("Start my free week", "https://life.vournal.app"),
         ],
         reason="You asked to hear about this on life.vournal.app. We won’t email you about it again.",
     )
