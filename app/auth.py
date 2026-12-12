@@ -97,18 +97,24 @@ async def end_all_sessions(user_id: str) -> None:
     )
 
 
-async def _issue_tokens(user_id: str, generation: int | None = None) -> TokenResponse:
+async def _issue_tokens(
+    user_id: str, generation: int | None = None, audience: str = "personal"
+) -> TokenResponse:
     """Mint an access JWT and persist a new (hashed) refresh token. Callers that read
     the account before doing slow work pass the generation they saw, so a session
     change in between kills what they're about to issue."""
     if generation is None:
         user = await db.user.find_unique(where={"id": user_id})
         generation = user.sessionGeneration if user else 0
-    return (await _issue_tokens_with_id(user_id, generation))[0]
+    return (await _issue_tokens_with_id(user_id, generation, audience))[0]
 
 
-async def _issue_tokens_with_id(user_id: str, generation: int) -> tuple[TokenResponse, str]:
-    """_issue_tokens, plus the stored refresh token's id (a rotation records it)."""
+async def _issue_tokens_with_id(
+    user_id: str, generation: int, audience: str = "personal"
+) -> tuple[TokenResponse, str]:
+    """_issue_tokens, plus the stored refresh token's id (a rotation records it).
+    `audience` is "personal" (the app, vournal life) or "work" (work.vournal.app); the
+    first personal sign-in is recorded, so a work-only login can be told apart."""
     raw_refresh = security.generate_refresh_token()
     row = await db.refreshtoken.create(
         data={
@@ -116,8 +122,14 @@ async def _issue_tokens_with_id(user_id: str, generation: int) -> tuple[TokenRes
             "tokenHash": security.hash_refresh_token(raw_refresh),
             "expiresAt": security.refresh_expiry(),
             "generation": generation,
+            "audience": audience,
         }
     )
+    if audience == "personal":
+        await db.user.update_many(
+            where={"id": user_id, "personalUsedAt": None},
+            data={"personalUsedAt": datetime.now(timezone.utc)},
+        )
     tokens = TokenResponse(
         accessToken=security.create_access_token(user_id, generation),
         refreshToken=raw_refresh,
@@ -482,7 +494,7 @@ async def rotate_refresh_token(raw: str) -> TokenResponse:
         log.info("refresh retried after a lost answer for user %s", stored.userId)
 
     # Rotate: the presented token is now spent (revoked); a fresh pair is issued.
-    tokens, fresh_id = await _issue_tokens_with_id(stored.userId, stored.generation)
+    tokens, fresh_id = await _issue_tokens_with_id(stored.userId, stored.generation, stored.audience)
     await db.refreshtoken.update(
         where={"id": stored.id}, data={"revoked": True, "revokedAt": stored.revokedAt or now, "replacedById": fresh_id}
     )

@@ -58,6 +58,7 @@ from app.nudge_routes import router as nudge_router
 from app.review import IN_JOURNAL
 from app.os.common.http import EmptyJsonBody, TrailingSlash, install_nest_errors
 from app.rate_limit import limiter
+from app.work_auth import router as work_auth_router
 from app.storage import (
     create_signed_url,
     delete_audio,
@@ -233,6 +234,7 @@ install_nest_errors(app)
 app.add_middleware(EmptyJsonBody)  # /api writes only: a missing body is {}, as in Express
 app.add_middleware(TrailingSlash)  # /api only: "/api/tasks/" is "/api/tasks", as in Express
 app.include_router(include_os_routers())
+app.include_router(work_auth_router)  # work.vournal.app's sign-in, /api/work-auth (9u)
 
 
 @app.get("/health")

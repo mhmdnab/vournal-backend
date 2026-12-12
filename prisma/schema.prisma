@@ -99,6 +99,10 @@ model User {
   planIntroEndsAt         DateTime?
   planAutoRenew           Boolean?
   planIntroReminderSentAt DateTime?
+  // vournal work (9u): where the account was made ("app" | "work"), and when it first
+  // signed in to the app or vournal life. A work login with no personalUsedAt is "empty".
+  signupSource   String    @default("app")
+  personalUsedAt DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt @default(now())
 
@@ -233,8 +237,21 @@ model RefreshToken {
   // so a client whose answer never arrived can try again (app/auth.py rotate_refresh_token).
   revokedAt    DateTime?
   replacedById String?
+  // Who it was issued to (9u): "personal" (the app, vournal life) or "work" (work.vournal.app).
+  // A rotation keeps it.
+  audience     String    @default("personal")
 
   @@index([userId])
+}
+
+// Account changes the work service follows (9u), in order. No foreign key: an event
+// outlives the account it names.
+model AccountEvent {
+  id          Int      @id @default(autoincrement())
+  kind        String
+  userId      String
+  otherUserId String?
+  createdAt   DateTime @default(now())
 }
 
 model Entry {
