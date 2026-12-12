@@ -198,6 +198,7 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
     vournal life and vournal work each mount a copy (app/work_auth.py)."""
     router = nest_router(prefix)
     current_user = cookie_user(cookies.access)
+    personal = audience == "personal"  # the free months of Plus start only on a personal sign-in
 
     def _limit_name(name: str):
         # slowapi keys its per-route limits by function name: each copy gets its own
@@ -247,7 +248,7 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
                     data={"email": identity.email.lower(), "timezone": body.timezone, "signupSource": signup_source, **extra}
                 )
                 await oauth.link_identity(user.id, identity.issuer, identity.subject)
-                return await _signed_in(await confirm_email(db, user), response)
+                return await _signed_in(await confirm_email(db, user, start_free_months=personal), response)
             # The app's own rule: the account proved this address, and the provider runs it (Gmail
             # through Google, iCloud through Apple) and says it's verified. Anything less is linked
             # in the app, which can email a code first.
@@ -305,7 +306,7 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
             raise nest_error(400, _BAD_CODE)
         if challenge.purpose == "link_identity" and challenge.pendingIssuer:
             await _finish_link(user, challenge)
-        return await _signed_in(await confirm_email(db, user), response)
+        return await _signed_in(await confirm_email(db, user, start_free_months=personal), response)
 
     @router.post("/refresh")
     async def refresh(request: Request, response: Response):

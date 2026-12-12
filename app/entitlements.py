@@ -273,14 +273,16 @@ async def start_trial(db, user) -> bool:
     return True
 
 
-async def confirm_email(db, user):
+async def confirm_email(db, user, *, start_free_months: bool = True):
     """This address is proven theirs: mark it, and give them what was bought with it,
     or else the free months. The only place pending grants apply, so claiming an email
-    can't claim a purchase."""
+    can't claim a purchase. A work sign-in passes start_free_months=False: the free
+    months are vournal Plus's, and a work login must not spend the one claim."""
     if user.emailVerifiedAt is None:
         user = await db.user.update(
             where={"id": user.id}, data={"emailVerifiedAt": datetime.now(timezone.utc)}
         )
     await apply_pending_grants(db, user)
-    await start_trial(db, await db.user.find_unique(where={"id": user.id}))
+    if start_free_months:
+        await start_trial(db, await db.user.find_unique(where={"id": user.id}))
     return await db.user.find_unique(where={"id": user.id})

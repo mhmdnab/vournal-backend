@@ -112,6 +112,38 @@ class WorkAuth(unittest.IsolatedAsyncioTestCase):
         tokens = await self.db.refreshtoken.find_many(where={"userId": user.id})
         self.assertEqual([t.audience for t in tokens], ["work"])
 
+    async def _sign_up(self, prefix: str, headers: dict) -> str:
+        email = self._new_email()
+        with patch("app.email.send_verification_code", self._capture):
+            started = await self.client.post(
+                f"/api/{prefix}/register", json={"email": email, "password": PASSWORD}, headers=headers
+            )
+        self.assertEqual(started.status_code, 200, started.text)
+        verified = await self.client.post(
+            f"/api/{prefix}/register/verify",
+            json={"challengeToken": started.json()["challengeToken"], "code": self.codes[-1]},
+            headers=headers,
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        return email
+
+    async def test_work_sign_up_never_starts_the_plus_trial(self):
+        # The free months are vournal Plus's, the personal product's: a work login must
+        # not spend the person's one claim on them. Life's sign-up still starts them.
+        from datetime import datetime, timedelta, timezone
+
+        when = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        with patch.dict(os.environ, {"PLUS_TRIAL_FROM": when}):
+            work_email = await self._sign_up("work-auth", WORK_CSRF)
+            life_email = await self._sign_up("auth", LIFE_CSRF)
+        work = await self.db.user.find_unique(where={"email": work_email})
+        self.assertIsNotNone(work.emailVerifiedAt)
+        self.assertIsNone(work.trialEndsAt)
+        self.assertIsNone(work.planSource)
+        life = await self.db.user.find_unique(where={"email": life_email})
+        self.assertIsNotNone(life.trialEndsAt)
+        self.assertEqual(life.planSource, "trial")
+
     async def test_life_login_marks_personal_use(self):
         user = await self._user()
         self.assertEqual(user.signupSource, "app")
