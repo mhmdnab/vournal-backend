@@ -132,7 +132,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(await self.db.user.find_unique(where={"id": a.id}))
         self.assertTrue(body["closedOld"])
-        decoded = self.security.decode_access_token(_cookie_value(verified, "work_at"))
+        decoded = self.security.decode_access_token(_cookie_value(verified, "work_at"), accept_work=True)
         self.assertEqual(decoded[0], b.id)
         # the session is now B's, still a work one: B's personal use is unchanged
         me = await client.get("/api/work-auth/me")
@@ -272,6 +272,16 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
             "DELETE", "/auth/me", headers={"Authorization": f"Bearer {access}"}, json={"password": PASSWORD}
         )
         self.assertEqual(done.status_code, 204, done.text)
+        self.assertEqual(await self._events(user.id), [("deleted", user.id, None)])
+
+    async def test_deleted_event_is_recorded_before_the_account_goes(self):
+        # A crash between the two leaves the event: being early is harmless, losing it isn't.
+        from app.auth import delete_account
+
+        user = await self._user()
+        with patch("prisma.actions.UserActions.delete", side_effect=RuntimeError("crash")):
+            with self.assertRaises(RuntimeError):
+                await delete_account(user)
         self.assertEqual(await self._events(user.id), [("deleted", user.id, None)])
 
     async def _feed(self, query: str = "", key: str | None = INTERNAL_KEY) -> httpx.Response:

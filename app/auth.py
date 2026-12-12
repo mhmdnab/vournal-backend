@@ -76,10 +76,11 @@ async def get_current_user(authorization: Optional[str] = Header(default=None)):
     return user
 
 
-async def user_for_access_token(token: str):
+async def user_for_access_token(token: str, accept_work: bool = False):
     """The user an access token belongs to, or None when it's malformed, expired, or
-    from before the account's sessions were ended. Shared with the web (vournal OS)."""
-    decoded = security.decode_access_token(token)
+    from before the account's sessions were ended. Shared with the web (vournal OS).
+    A work session's token counts only where `accept_work` (work.vournal.app's routes)."""
+    decoded = security.decode_access_token(token, accept_work)
     if not decoded:
         return None
     user_id, generation = decoded
@@ -132,7 +133,7 @@ async def _issue_tokens_with_id(
             data={"personalUsedAt": datetime.now(timezone.utc)},
         )
     tokens = TokenResponse(
-        accessToken=security.create_access_token(user_id, generation),
+        accessToken=security.create_access_token(user_id, generation, "work" if audience == "work" else None),
         refreshToken=raw_refresh,
     )
     return tokens, row.id
@@ -625,14 +626,16 @@ async def delete_account(current) -> None:
     await db.householdinvite.delete_many(where={"createdById": current.id, "usedAt": None})
     #    The work service reads the "deleted" event (GET /internal/work/account-events)
     #    and cuts the account's work profiles off.
+    #    The event goes first, so a crash before the delete can't lose it (the person
+    #    asked for deletion: being early is harmless).
     membership = await db.householdmember.find_unique(where={"userId": current.id})
     if membership is None:
-        await db.user.delete(where={"id": current.id})
         await db.accountevent.create(data={"kind": "deleted", "userId": current.id})
+        await db.user.delete(where={"id": current.id})
         return
     async with db.tx(timeout=timedelta(seconds=60)) as tx:
-        await tx.user.delete(where={"id": current.id})
         await tx.accountevent.create(data={"kind": "deleted", "userId": current.id})
+        await tx.user.delete(where={"id": current.id})
         await settle_household(tx, membership.householdId)
 
 

@@ -223,6 +223,44 @@ class WorkAuth(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(claims["sub"], user.id)
 
+    def _claims(self, token: str) -> dict:
+        return jwt.decode(token, options={"verify_signature": False})
+
+    async def test_work_session_token_never_opens_personal_routes(self):
+        user = await self._user()
+        signed_in = await self._work_login(user)
+        token = signed_in.cookies.get("work_at")
+        self.assertEqual(self._claims(token).get("use"), "work")
+        bearer = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="https://work.test") as bare:
+            self.assertEqual((await bare.get("/auth/me", headers=bearer)).status_code, 401)
+            self.assertEqual((await bare.get("/api/auth/me", headers=bearer)).status_code, 401)
+            self.assertEqual((await bare.get("/api/auth/me", cookies={"life_at": token})).status_code, 401)
+            self.assertEqual((await bare.get("/api/work-auth/me", headers=bearer)).status_code, 200)
+            with patch.dict(os.environ, {"WORK_TOKEN_PRIVATE_KEY": _private_pem()}):
+                minted = await bare.post("/api/work-auth/token", headers=bearer)
+        self.assertEqual(minted.status_code, 200, minted.text)
+        stored = await self.db.user.find_unique(where={"id": user.id})
+        self.assertIsNone(stored.personalUsedAt)
+
+    async def test_app_token_still_opens_personal_and_work_routes(self):
+        from app.auth import _issue_tokens
+
+        user = await self._user()
+        app_token = (await _issue_tokens(user.id)).accessToken
+        self.assertNotIn("use", self._claims(app_token))
+        bearer = {"Authorization": f"Bearer {app_token}"}
+        self.assertEqual((await self.client.get("/auth/me", headers=bearer)).status_code, 200)
+        self.assertEqual((await self.client.get("/api/auth/me", headers=bearer)).status_code, 200)
+        self.assertEqual((await self.client.get("/api/work-auth/me", headers=bearer)).status_code, 200)
+
+    async def test_work_refresh_keeps_the_work_tag(self):
+        user = await self._user()
+        await self._work_login(user)
+        rotated = await self.client.post("/api/work-auth/refresh", headers=WORK_CSRF)
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        self.assertEqual(self._claims(rotated.cookies.get("work_at")).get("use"), "work")
+
     async def test_token_endpoint_needs_session(self):
         response = await self.client.post("/api/work-auth/token", headers=WORK_CSRF)
         self.assertEqual(response.status_code, 401, response.text)

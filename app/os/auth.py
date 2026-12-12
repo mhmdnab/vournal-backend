@@ -197,7 +197,7 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
     tokens are issued for `audience`, and an account made here records `signup_source`.
     vournal life and vournal work each mount a copy (app/work_auth.py)."""
     router = nest_router(prefix)
-    current_user = cookie_user(cookies.access)
+    current_user = cookie_user(cookies.access, accept_work=audience == "work")
     personal = audience == "personal"  # the free months of Plus start only on a personal sign-in
 
     def _limit_name(name: str):

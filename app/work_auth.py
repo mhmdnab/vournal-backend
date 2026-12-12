@@ -17,7 +17,7 @@ from app.work_tokens import create_work_token
 
 WORK_COOKIES = CookieNames("work_at", "work_rt", "/api/work-auth")
 
-work_user = cookie_user(WORK_COOKIES.access)
+work_user = cookie_user(WORK_COOKIES.access, accept_work=True)  # and the app's own (personal) token
 
 auth_router = make_web_auth_router("/work-auth", WORK_COOKIES, "work", "work")
 

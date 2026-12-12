@@ -36,14 +36,15 @@ async def csrf_check(request: Request) -> None:
         raise nest_error(403, "Missing or invalid X-Requested-With header")
 
 
-def cookie_user(access_cookie: str):
-    """A dependency: the caller, from a bearer token or the named access cookie."""
+def cookie_user(access_cookie: str, accept_work: bool = False):
+    """A dependency: the caller, from a bearer token or the named access cookie. Only the
+    work routes pass `accept_work`: a work session's token never opens personal ones."""
 
     async def current_user(request: Request):
         token = _bearer(request) or request.cookies.get(access_cookie)
         if not token:
             raise nest_error(401, "Not authenticated")
-        user = await user_for_access_token(token)
+        user = await user_for_access_token(token, accept_work)
         if user is None:
             raise nest_error(401, "Session expired")
         return user

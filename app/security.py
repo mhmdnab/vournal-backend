@@ -87,7 +87,9 @@ def verify_password(password: str, password_hash: Optional[str]) -> bool:
 # ---- Access tokens (JWT) -----------------------------------------------------
 
 
-def create_access_token(user_id: str, generation: int = 0) -> str:
+def create_access_token(user_id: str, generation: int = 0, use: Optional[str] = None) -> str:
+    """`use="work"` tags a work.vournal.app session's token: only the work routes take
+    it. A token with no "use" is personal (the app, vournal life), as every older one is."""
     now = _now()
     payload = {
         "sub": user_id,
@@ -95,18 +97,23 @@ def create_access_token(user_id: str, generation: int = 0) -> str:
         "iat": now,
         "exp": now + _access_ttl(),
         "gen": generation,
+        **({"use": use} if use else {}),
     }
     return jwt.encode(payload, _secret(), algorithm=_JWT_ALG)
 
 
-def decode_access_token(token: str) -> Optional[tuple[str, int]]:
+def decode_access_token(token: str, accept_work: bool = False) -> Optional[tuple[str, int]]:
     """(user id, session generation) from a valid access token, or None if it's no
-    good. Tokens from before generations existed count as generation 0."""
+    good. Tokens from before generations existed count as generation 0. A work-tagged
+    token is good only where `accept_work` (the work routes): never on personal ones."""
     try:
         payload = jwt.decode(token, _secret(), algorithms=[_JWT_ALG])
     except jwt.PyJWTError:
         return None
     if payload.get("type") != "access":
+        return None
+    use = payload.get("use")
+    if use is not None and not (accept_work and use == "work"):
         return None
     sub = payload.get("sub")
     generation = payload.get("gen", 0)
