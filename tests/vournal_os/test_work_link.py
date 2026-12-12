@@ -45,6 +45,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.emails: list[str] = []
         self.user_ids: list[str] = []
         self.sent: list[tuple[str, str]] = []  # (to, code)
+        self.notes: list[str | None] = []
         self.clients: list[httpx.AsyncClient] = []
         self.mail = patch("app.email.send_verification_code", self._capture)
         self.mail.start()
@@ -61,6 +62,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
 
     async def _capture(self, to, code, note=None):
         self.sent.append((to, code))
+        self.notes.append(note)
         return True
 
     def _client(self) -> httpx.AsyncClient:
@@ -117,11 +119,14 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(started.status_code, 200, started.text)
         self.assertEqual(started.json()["step"], "work_link")
         to, code = self.sent[-1]
-        self.assertEqual(to, b.email)  # the code proves the inbox of the account linked to
+        self.assertEqual(to, a.email)  # the login being linked from: its inbox says yes
+        self.assertIn(b.email, self.notes[-1])
+        self.assertIn("moves this work login’s workspaces", self.notes[-1])
+        self.assertIn("closes this work login", self.notes[-1])
         challenge = await self.db.authchallenge.find_unique(
             where={"tokenHash": self.security.hash_refresh_token(started.json()["challengeToken"])}
         )
-        self.assertEqual((challenge.purpose, challenge.userId, challenge.pendingSubject), ("work_link", b.id, a.id))
+        self.assertEqual((challenge.purpose, challenge.userId, challenge.pendingSubject), ("work_link", a.id, b.id))
 
         verified = await self._verify(client, started.json()["challengeToken"], code)
         self.assertEqual(verified.status_code, 200, verified.text)
@@ -145,6 +150,8 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         b = await self._personal()
         client = await self._signed_in(a)
         started = await self._start(client, b.email)
+        self.assertEqual(self.sent[-1][0], a.email)
+        self.assertNotIn("closes", self.notes[-1])  # nothing is closed: the email doesn't say so
         verified = await self._verify(client, started.json()["challengeToken"], self.sent[-1][1])
         self.assertEqual(verified.status_code, 200, verified.text)
         self.assertEqual(verified.json(), {"linkedTo": b.email, "closedOld": False})
@@ -176,7 +183,46 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._events(a.id, b.id), [])
         self.assertIsNotNone(await self.db.user.find_unique(where={"id": a.id}))
 
+    async def test_verify_without_a_code_links_nothing(self):
+        a = await self._work_only()
+        b = await self._personal()
+        client = await self._signed_in(a)
+        token = (await self._start(client, b.email)).json()["challengeToken"]
+        for body in ({"challengeToken": token}, {"challengeToken": token, "code": ""}):
+            missing = await client.post("/api/work-auth/link/verify", json=body, headers=WORK_CSRF)
+            self.assertEqual(missing.status_code, 400, missing.text)
+        self.assertEqual(await self._events(a.id, b.id), [])
+        self.assertIsNotNone(await self.db.user.find_unique(where={"id": a.id}))
+
+    async def test_a_stolen_session_can_start_but_not_finish(self):
+        # Someone with only A's cookie (a shared computer, XSS) and their own account B:
+        # the code goes to A's inbox, never to them, so A's work stays put and A stays open.
+        a = await self._work_only()
+        b = await self._personal()
+        thief = await self._signed_in(a)
+        started = await self._start(thief, b.email)
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual([to for to, _ in self.sent], [a.email])
+        token, code = started.json()["challengeToken"], self.sent[-1][1]
+        guess = await self._verify(thief, token, self._wrong(code))
+        self.assertEqual(guess.status_code, 400, guess.text)
+        self.assertEqual(await self._events(a.id, b.id), [])
+        self.assertIsNotNone(await self.db.user.find_unique(where={"id": a.id}))
+        self.assertEqual((await thief.get("/api/work-auth/me")).json()["user"]["id"], a.id)
+
+    async def test_link_routes_need_the_csrf_header(self):
+        a = await self._work_only()
+        b = await self._personal()
+        client = await self._signed_in(a)
+        start = await client.post("/api/work-auth/link/start", json={"email": b.email, "password": OTHER_PASSWORD})
+        verify = await client.post("/api/work-auth/link/verify", json={"challengeToken": "t", "code": "123456"})
+        for response in (start, verify):
+            self.assertEqual(response.status_code, 403, response.text)
+            self.assertEqual(response.json()["message"], "Missing or invalid X-Requested-With header")
+        self.assertEqual(self.sent, [])
+
     async def test_challenge_bound_to_starter(self):
+        # a code sent for A1 can't be used by A2, even with A1's challenge and code
         a1 = await self._work_only()
         a2 = await self._work_only()
         b = await self._personal()
@@ -235,7 +281,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
                 headers=WORK_CSRF,
             )
         self.assertEqual(started.status_code, 200, started.text)
-        self.assertEqual(self.sent[-1][0], b.email)
+        self.assertEqual(self.sent[-1][0], a.email)
 
         # a provider sign-in no account has: the same answer as a wrong password
         stranger = VerifiedIdentity(APPLE_ISSUER, f"sub-{uuid.uuid4().hex}", b.email, True, True)

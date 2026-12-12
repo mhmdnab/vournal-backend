@@ -261,6 +261,18 @@ class WorkAuth(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rotated.status_code, 200, rotated.text)
         self.assertEqual(self._claims(rotated.cookies.get("work_at")).get("use"), "work")
 
+    async def test_work_refresh_token_through_the_app_stays_work(self):
+        # The app's POST /auth/refresh mints what the stored token was for: still work,
+        # so it opens nothing personal.
+        user = await self._user()
+        await self._work_login(user)
+        rotated = await self.client.post("/auth/refresh", json={"refreshToken": self.client.cookies.get("work_rt")})
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        access = rotated.json()["accessToken"]
+        self.assertEqual(self._claims(access).get("use"), "work")
+        me = await self.client.get("/auth/me", headers={"Authorization": f"Bearer {access}"})
+        self.assertEqual(me.status_code, 401, me.text)
+
     async def test_token_endpoint_needs_session(self):
         response = await self.client.post("/api/work-auth/token", headers=WORK_CSRF)
         self.assertEqual(response.status_code, 401, response.text)

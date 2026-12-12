@@ -2,9 +2,11 @@
 work profiles": Settings → Linked accounts).
 
 Signed in on work.vournal.app as A, the person signs in with B and types the code
-emailed to B. The work service learns of it from the "linked" account event and moves
-A's work profiles onto B. If A was only ever a work login (made on work.vournal.app and
-never used in the app or vournal life), it is closed: nothing personal is in it.
+emailed to A: a session alone (a shared computer, a stolen cookie) can't move A's
+workspaces or close A, only the person with A's inbox can. The work service learns of
+it from the "linked" account event and moves A's work profiles onto B. If A was only
+ever a work login (made on work.vournal.app and never used in the app or vournal life),
+it is closed: nothing personal is in it.
 """
 
 from typing import Literal
@@ -27,6 +29,15 @@ BAD_SIGN_IN = "Invalid email or password"  # the login's own answer
 def is_work_only(user) -> bool:
     """A login made on work.vournal.app that never signed in to the app or vournal life."""
     return user.signupSource == "work" and user.personalUsedAt is None
+
+
+def link_note(user, other) -> str:
+    """What the code emailed to A does, said plainly before anyone types it."""
+    closes = " and closes this work login" if is_work_only(user) else ""
+    return (
+        f"Entering this code moves this work login’s workspaces to the vournal account {other.email}{closes}. "
+        "If you didn’t just ask for that on work.vournal.app, don’t enter it and change your password."
+    )
 
 
 class LinkStartBody(BaseModel):
@@ -84,8 +95,10 @@ def make_link_router(cookies: CookieNames, current_user) -> APIRouter:
         other = await _account_signed_in(body)
         if other.id == user.id:
             raise nest_error(400, SELF_LINK)
-        # The code goes to B: it proves the inbox of the account being linked to.
-        return _challenge(await begin_email_challenge(other, LINK_PURPOSE, subject=user.id))
+        # The code goes to A, the login being linked from: B is proven by its sign-in.
+        return _challenge(
+            await begin_email_challenge(user, LINK_PURPOSE, subject=other.id, note=link_note(user, other))
+        )
 
     @router.post("/verify")
     @limiter.limit("20/15 minutes")
@@ -95,16 +108,14 @@ def make_link_router(cookies: CookieNames, current_user) -> APIRouter:
         token_hash = security.hash_refresh_token(body.challengeToken)
 
         def mine(client):
-            # Only the login that started it: another one's try neither spends nor counts.
+            # Only the login it was sent to: another one's try neither spends nor counts.
             return client.authchallenge.find_first(
-                where={"tokenHash": token_hash, "purpose": LINK_PURPOSE, "pendingSubject": user.id}
+                where={"tokenHash": token_hash, "purpose": LINK_PURPOSE, "userId": user.id}
             )
 
-        preliminary = await mine(db)
-        if preliminary is None:
-            raise nest_error(400, _BAD_CODE)
-        challenge = await _spend_code(preliminary.userId, mine, body.code)
-        other = None if challenge is None else await db.user.find_unique(where={"id": challenge.userId})
+        # Under the lock on A's row, so two links from A can't both go through.
+        challenge = await _spend_code(user.id, mine, body.code)
+        other = None if challenge is None else await db.user.find_unique(where={"id": challenge.pendingSubject})
         if other is None or other.id == user.id:
             raise nest_error(400, _BAD_CODE)
 

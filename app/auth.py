@@ -144,17 +144,13 @@ _BAD_CODE = "Invalid or expired code. After five attempts, sign in again."
 _CODES_PER_HOUR = 6
 _CODES_PER_DAY = 15
 _WRONG_GUESSES_PER_DAY = 20
-# work_link: the code that links a work login to this account (app/work_link.py); only
-# that route takes it, never a sign-in.
+# work_link: the code, sent to a work login, that links it to another account
+# (app/work_link.py); only that route takes it, never a sign-in.
 _CODE_PURPOSES = ["verify_email", "link_identity", "work_link"]
 _CONFIRM_LINK_DAYS = 7
 _CLEARS_PASSWORD_NOTE = (
     "Entering this code connects your sign-in to this vournal account and removes its "
     'old password. You can set a new one any time with "Forgot password".'
-)
-_WORK_LINK_NOTE = (
-    "Entering this code links a vournal work login to this account. "
-    "If you didn’t just do that on work.vournal.app, don’t enter it."
 )
 
 
@@ -170,9 +166,11 @@ async def begin_email_challenge(
     issuer: str | None = None,
     subject: str | None = None,
     sealed_apple_token: str | None = None,
+    note: str | None = None,
 ) -> AuthChallengeOut:
     """Email a 6-digit code. Only the latest challenge per account is valid.
-    `subject` without an `issuer` is the work login asking to link (work_link)."""
+    `subject` without an `issuer` is the account a work login asks to link to
+    (work_link); `note` is said in the email above the usual lines."""
     raw = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -206,7 +204,7 @@ async def begin_email_challenge(
             }
         )
     # The local runner replaces delivery with a private local mailbox file.
-    note = _CLEARS_PASSWORD_NOTE if clears_password else _WORK_LINK_NOTE if purpose == "work_link" else None
+    note = _CLEARS_PASSWORD_NOTE if clears_password else note
     if not await email.send_verification_code(user.email, code, note):
         raise HTTPException(503, "Verification email could not be sent. Sign in to retry.")
     return (WorkLinkChallengeOut if purpose == "work_link" else AuthChallengeOut)(
