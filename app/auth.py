@@ -42,6 +42,7 @@ from app.schemas import (
     UserOut,
     AuthChallengeOut,
     ConfirmEmailRequest,
+    WorkLinkChallengeOut,
     VerifyChallengeRequest,
 )
 
@@ -142,11 +143,17 @@ _BAD_CODE = "Invalid or expired code. After five attempts, sign in again."
 _CODES_PER_HOUR = 6
 _CODES_PER_DAY = 15
 _WRONG_GUESSES_PER_DAY = 20
-_CODE_PURPOSES = ["verify_email", "link_identity"]
+# work_link: the code that links a work login to this account (app/work_link.py); only
+# that route takes it, never a sign-in.
+_CODE_PURPOSES = ["verify_email", "link_identity", "work_link"]
 _CONFIRM_LINK_DAYS = 7
 _CLEARS_PASSWORD_NOTE = (
     "Entering this code connects your sign-in to this vournal account and removes its "
     'old password. You can set a new one any time with "Forgot password".'
+)
+_WORK_LINK_NOTE = (
+    "Entering this code links a vournal work login to this account. "
+    "If you didn’t just do that on work.vournal.app, don’t enter it."
 )
 
 
@@ -163,7 +170,8 @@ async def begin_email_challenge(
     subject: str | None = None,
     sealed_apple_token: str | None = None,
 ) -> AuthChallengeOut:
-    """Email a 6-digit code. Only the latest challenge per account is valid."""
+    """Email a 6-digit code. Only the latest challenge per account is valid.
+    `subject` without an `issuer` is the work login asking to link (work_link)."""
     raw = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -192,14 +200,15 @@ async def begin_email_challenge(
                 "expiresAt": now + timedelta(minutes=10),
                 "codeHash": _code_digest(user.id, code),
                 "pendingSecret": sealed_apple_token,
-                **({"pendingIssuer": issuer, "pendingSubject": subject} if issuer else {}),
+                **({"pendingIssuer": issuer} if issuer else {}),
+                **({"pendingSubject": subject} if subject else {}),
             }
         )
     # The local runner replaces delivery with a private local mailbox file.
-    note = _CLEARS_PASSWORD_NOTE if clears_password else None
+    note = _CLEARS_PASSWORD_NOTE if clears_password else _WORK_LINK_NOTE if purpose == "work_link" else None
     if not await email.send_verification_code(user.email, code, note):
         raise HTTPException(503, "Verification email could not be sent. Sign in to retry.")
-    return AuthChallengeOut(
+    return (WorkLinkChallengeOut if purpose == "work_link" else AuthChallengeOut)(
         challengeToken=raw,
         step=purpose,
         expiresAt=now + timedelta(minutes=10),
@@ -260,7 +269,7 @@ async def verify_challenge(request: Request, body: VerifyChallengeRequest):
     """Answer the code step of sign-up, or of linking a provider to an account."""
     token_hash = security.hash_refresh_token(body.challengeToken)
     preliminary = await db.authchallenge.find_unique(where={"tokenHash": token_hash})
-    if preliminary is None:
+    if preliminary is None or preliminary.purpose == "work_link":  # never a way to sign in
         raise HTTPException(400, _BAD_CODE)
     challenge = await _spend_code(
         preliminary.userId,
@@ -614,12 +623,16 @@ async def delete_account(current) -> None:
     from app.os.household import settle_household
 
     await db.householdinvite.delete_many(where={"createdById": current.id, "usedAt": None})
+    #    The work service reads the "deleted" event (GET /internal/work/account-events)
+    #    and cuts the account's work profiles off.
     membership = await db.householdmember.find_unique(where={"userId": current.id})
     if membership is None:
         await db.user.delete(where={"id": current.id})
+        await db.accountevent.create(data={"kind": "deleted", "userId": current.id})
         return
     async with db.tx(timeout=timedelta(seconds=60)) as tx:
         await tx.user.delete(where={"id": current.id})
+        await tx.accountevent.create(data={"kind": "deleted", "userId": current.id})
         await settle_household(tx, membership.householdId)
 
 

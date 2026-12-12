@@ -113,6 +113,11 @@ class AccountDeletion(OsTestCase):
         self.assertEqual([c.args[0] for c in delete_audio.await_args_list], [f"audio/{uid}/call.m4a"])
         self.assertIsNone(await self.db.household.find_unique(where={"id": self.household}))
 
+        # All but the "deleted" account event: the bare id, kept so the work service cuts
+        # the account's work profiles off (GET /internal/work/account-events).
+        events = await self.db.accountevent.find_many(where={"userId": uid})
+        self.assertEqual([(e.kind, e.otherUserId) for e in events], [("deleted", None)])
+        await self.db.accountevent.delete_many(where={"userId": uid})
         left = {f"{t}.{c}": n for t, c in columns if (n := await getattr(self.db, t).count(where={c: uid}))}
         self.assertEqual(left, {})
         self.assertIsNone(await self.db.user.find_unique(where={"id": uid}))

@@ -12,6 +12,7 @@ from fastapi import Depends
 from app.os.auth import CookieNames, make_web_auth_router
 from app.os.common.deps import cookie_user, csrf_check
 from app.os.common.http import nest_router
+from app.work_link import make_link_router
 from app.work_tokens import create_work_token
 
 WORK_COOKIES = CookieNames("work_at", "work_rt", "/api/work-auth")
@@ -26,6 +27,9 @@ async def work_token(user=Depends(work_user)):
     token, expires_at = create_work_token(user)
     return {"token": token, "expiresAt": expires_at}
 
+
+# Settings → Linked accounts: /api/work-auth/link/start and /link/verify (app/work_link.py)
+auth_router.include_router(make_link_router(WORK_COOKIES, work_user))
 
 router = nest_router("/api", dependencies=[Depends(csrf_check)])
 router.include_router(auth_router)

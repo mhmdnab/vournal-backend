@@ -273,11 +273,13 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
         if rate_limited("web-register", body.email, 3, 60 * 60):
             raise nest_error(429, "Too many attempts. Please wait and try again.")
         existing = await db.user.find_unique(where={"email": body.email})
-        data = {"passwordHash": security.hash_password(body.password), "emailConfirmRequired": True}
+        data = {
+            "passwordHash": security.hash_password(body.password),
+            "emailConfirmRequired": True,
+            "signupSource": signup_source,  # signing up again over an unfinished one: this one counts
+        }
         if existing is None:
-            user = await db.user.create(
-                data={"email": body.email, "timezone": body.timezone, "signupSource": signup_source, **data}
-            )
+            user = await db.user.create(data={"email": body.email, "timezone": body.timezone, **data})
         elif await _unfinished_sign_up(existing):
             # Whoever made it may have signed in through a login without the code step (old app
             # builds): every session it had ends, so only the person with the inbox gets in.
@@ -294,7 +296,7 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
         """The code step of sign-up (or of signing in before it was finished)."""
         token_hash = security.hash_refresh_token(body.challengeToken)
         preliminary = await db.authchallenge.find_unique(where={"tokenHash": token_hash})
-        if preliminary is None:
+        if preliminary is None or preliminary.purpose == "work_link":  # only /link/verify takes it
             raise nest_error(400, _BAD_CODE)
         challenge = await _spend_code(
             preliminary.userId,

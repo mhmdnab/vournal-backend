@@ -144,6 +144,21 @@ class WorkAuth(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(life.trialEndsAt)
         self.assertEqual(life.planSource, "trial")
 
+    async def test_work_sign_up_over_an_unfinished_one_is_a_work_sign_up(self):
+        # Started in vournal life, never finished, then signed up again on work: the
+        # account is the work one now, or a link would never close it.
+        email = self._new_email()
+        with patch("app.email.send_verification_code", self._capture):
+            life = await self.client.post(
+                "/api/auth/register", json={"email": email, "password": PASSWORD}, headers=LIFE_CSRF
+            )
+            work = await self.client.post(
+                "/api/work-auth/register", json={"email": email, "password": PASSWORD}, headers=WORK_CSRF
+            )
+        self.assertEqual((life.status_code, work.status_code), (200, 200), work.text)
+        user = await self.db.user.find_unique(where={"email": email})
+        self.assertEqual(user.signupSource, "work")
+
     async def test_life_login_marks_personal_use(self):
         user = await self._user()
         self.assertEqual(user.signupSource, "app")

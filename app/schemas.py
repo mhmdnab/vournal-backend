@@ -134,6 +134,13 @@ class AuthChallengeOut(BaseModel):
     clearsPassword: bool = False
 
 
+class WorkLinkChallengeOut(AuthChallengeOut):
+    """The code step of linking a work login to another account (POST
+    /api/work-auth/link/start). Its own model, so the app's routes keep their schema."""
+
+    step: Literal["work_link"]
+
+
 class VerifyChallengeRequest(BaseModel):
     challengeToken: str
     code: str
