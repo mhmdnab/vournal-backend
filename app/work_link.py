@@ -24,6 +24,7 @@ from app.rate_limit import limiter, rate_limited
 LINK_PURPOSE = "work_link"
 SELF_LINK = "That's the account you're signed in with."
 BAD_SIGN_IN = "Invalid email or password"  # the login's own answer
+UNCONFIRMED = "Finish signing up with that account first."
 
 
 def is_work_only(user) -> bool:
@@ -71,6 +72,9 @@ async def _account_signed_in(body: LinkStartBody):
         other = await db.user.find_unique(where={"email": email})
         if other is None or not security.verify_password(body.password, other.passwordHash):
             raise nest_error(401, BAD_SIGN_IN)
+        if other.emailConfirmRequired and other.emailVerifiedAt is None:
+            # The login asks such an account for its code before any session; linking can't skip it.
+            raise nest_error(403, UNCONFIRMED)
         return other
     if not oauth._audiences(body.provider):
         raise nest_error(503, "This sign-in option isn't available yet.")

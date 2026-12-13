@@ -259,6 +259,18 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wrong_password.json(), unknown.json())
         self.assertEqual(self.sent, [])
 
+    async def test_link_start_refuses_an_unconfirmed_sign_up(self):
+        """The login asks an unconfirmed sign-up for its code first; linking mustn't skip that and
+        hand out a session for an address nobody proved (security audit, Task 18)."""
+        a = await self._work_only()
+        b = await self._user(OTHER_PASSWORD, emailConfirmRequired=True)
+        client = await self._signed_in(a)
+        response = await self._start(client, b.email)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.json()["message"], "Finish signing up with that account first.")
+        self.assertEqual(self.sent, [])
+        self.assertEqual(await self._events(a.id, b.id), [])
+
     async def test_link_start_needs_a_work_session(self):
         b = await self._personal()
         response = await self._start(self._client(), b.email)
