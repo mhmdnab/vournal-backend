@@ -7,11 +7,16 @@ the app or vournal life. POST /api/work-auth/token trades that session (or the a
 bearer token) for a short work token the work service checks with the public key.
 """
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
-from app.os.auth import CookieNames, make_web_auth_router
+from app.auth import _BAD_CODE, _spend_code, begin_email_challenge
+from app.db import db
+from app.entitlements import confirm_email
+from app.os.auth import CookieNames, make_web_auth_router, work_user_out
 from app.os.common.deps import cookie_user, csrf_check
-from app.os.common.http import nest_router
+from app.os.common.http import nest_error, nest_router
+from app.rate_limit import limiter, rate_limited
+from app.schemas import ConfirmEmailRequest
 from app.work_link import make_link_router
 from app.work_tokens import create_work_token
 
@@ -26,6 +31,36 @@ auth_router = make_web_auth_router("/work-auth", WORK_COOKIES, "work", "work")
 async def work_token(user=Depends(work_user)):
     token, expires_at = create_work_token(user)
     return {"token": token, "expiresAt": expires_at}
+
+
+@auth_router.post("/email/send-code")
+async def work_send_confirmation_code(user=Depends(work_user)):
+    """Accounts from app builds before the code step sign in with no code and were never
+    confirmed; work needs a confirmed email to create or join. The app's /auth/email/send-code
+    for the work session, with the same limit (shared with it)."""
+    if user.emailVerifiedAt is not None:
+        return {"ok": True, "alreadyConfirmed": True}
+    if rate_limited("confirm-email", user.id, 3, 3600):
+        raise nest_error(429, "Too many codes. Please wait and try again.")
+    await begin_email_challenge(user)
+    return {"ok": True, "alreadyConfirmed": False}
+
+
+@auth_router.post("/email/confirm")
+@limiter.limit("20/15 minutes")  # its own slowapi name: not shared with the app's /auth/email/confirm
+async def work_confirm_email_code(request: Request, body: ConfirmEmailRequest, user=Depends(work_user)):
+    challenge = await _spend_code(
+        user.id,
+        lambda tx: tx.authchallenge.find_first(
+            where={"userId": user.id, "purpose": "verify_email", "usedAt": None},
+            order={"createdAt": "desc"},
+        ),
+        body.code.strip(),
+    )
+    if challenge is None:
+        raise nest_error(400, _BAD_CODE)
+    # Proven, but not a vournal life sign-in: no Plus free months, and personalUsedAt stays unset.
+    return {"user": work_user_out(await confirm_email(db, user, start_free_months=False))}
 
 
 # Settings → Linked accounts: /api/work-auth/link/start and /link/verify (app/work_link.py)

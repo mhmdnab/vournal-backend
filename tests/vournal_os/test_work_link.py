@@ -141,7 +141,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decoded[0], b.id)
         # the session is now B's, still a work one: B's personal use is unchanged
         me = await client.get("/api/work-auth/me")
-        self.assertEqual(me.json()["user"]["id"], b.id)
+        self.assertEqual(me.json()["user"]["email"], b.email)
         tokens = await self.db.refreshtoken.find_many(where={"userId": b.id})
         self.assertEqual([t.audience for t in tokens], ["work"])
 
@@ -208,7 +208,7 @@ class WorkLink(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guess.status_code, 400, guess.text)
         self.assertEqual(await self._events(a.id, b.id), [])
         self.assertIsNotNone(await self.db.user.find_unique(where={"id": a.id}))
-        self.assertEqual((await thief.get("/api/work-auth/me")).json()["user"]["id"], a.id)
+        self.assertEqual((await thief.get("/api/work-auth/me")).json()["user"]["email"], a.email)
 
     async def test_link_routes_need_the_csrf_header(self):
         a = await self._work_only()

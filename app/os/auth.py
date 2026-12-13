@@ -116,6 +116,11 @@ def clear_session_cookies(response: Response, cookies: CookieNames = LIFE_COOKIE
     response.delete_cookie(cookies.refresh, path=cookies.refresh_path, **common)
 
 
+def work_user_out(user) -> dict:
+    """What vournal work's sign-in answers with: no vournal life settings, and none are made."""
+    return {"email": user.email, "emailVerified": user.emailVerifiedAt is not None}
+
+
 def web_user_out(user, settings) -> dict:
     """vournalOS's User shape, from the app's account plus the OS settings row."""
     return {
@@ -173,8 +178,9 @@ def _signed_out(message: str, cookies: CookieNames) -> NestJSONResponse:
 
 async def _rotated_by_another_tab(raw: str) -> bool:
     """True when this refresh token was just spent by another tab of the same
-    session: its account has a fresh live token of the same generation. The app's
-    own /auth/refresh would treat it as theft and end every session, the phone's too."""
+    session: its account has a fresh live token of the same generation and the same
+    audience (a vournal life sign-in never excuses a spent work token, or the other way).
+    The app's own /auth/refresh would treat it as theft and end every session, the phone's too."""
     stored = await db.refreshtoken.find_unique(where={"tokenHash": security.hash_refresh_token(raw)})
     if stored is None or not stored.revoked or stored.expiresAt < datetime.now(timezone.utc):
         return False
@@ -186,6 +192,7 @@ async def _rotated_by_another_tab(raw: str) -> bool:
             "userId": stored.userId,
             "revoked": False,
             "generation": owner.sessionGeneration,
+            "audience": stored.audience,
             "createdAt": {"gte": datetime.now(timezone.utc) - _ROTATION_GRACE},
         }
     )
@@ -212,6 +219,8 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
 
     async def _signed_in(user, response: Response) -> dict:
         set_session_cookies(response, await _issue_tokens(user.id, user.sessionGeneration, audience), cookies)
+        if not personal:
+            return {"user": work_user_out(user)}
         return {"user": web_user_out(user, await _settings_for(user))}
 
     @router.post("/login")
@@ -344,6 +353,8 @@ def make_web_auth_router(prefix: str, cookies: CookieNames, audience: str, signu
     async def me(user=Depends(current_user)):
         from app.os.settings import settings_view
 
+        if not personal:
+            return {"user": work_user_out(user)}
         settings = await _settings_for(user)
         return {"user": web_user_out(user, settings), "settings": settings_view(settings)}
 

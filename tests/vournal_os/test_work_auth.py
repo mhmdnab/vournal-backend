@@ -302,6 +302,134 @@ class WorkAuth(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cleared, {"work_at", "work_rt"})
         self.assertEqual((await self.client.get("/api/work-auth/me")).status_code, 401)
 
+    # --- M1: the work copy answers with a slim user and makes no vournal life rows --------
+
+    async def test_work_sign_in_and_me_are_slim_and_make_no_life_rows(self):
+        user = await self._user()
+        signed_in = await self._work_login(user)
+        self.assertEqual(signed_in.json(), {"user": {"email": user.email, "emailVerified": False}})
+        me = await self.client.get("/api/work-auth/me")
+        self.assertEqual(me.status_code, 200, me.text)
+        self.assertEqual(me.json(), {"user": {"email": user.email, "emailVerified": False}})
+        self.assertIsNone(await self.db.usersettings.find_unique(where={"userId": user.id}))
+
+    # --- R35: an app account that never confirmed its email confirms it for work --------
+
+    async def _legacy_user(self):
+        # From app builds before the code step: signs in with no code, email never confirmed.
+        user = await self._user(emailConfirmRequired=False)
+        self.assertIsNone(user.emailVerifiedAt)
+        return user
+
+    async def test_legacy_account_confirms_its_email_for_work(self):
+        from datetime import datetime, timedelta, timezone
+
+        user = await self._legacy_user()
+        await self._work_login(user)
+        when = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        with patch("app.email.send_verification_code", self._capture), patch.dict(
+            os.environ, {"PLUS_TRIAL_FROM": when}
+        ):
+            sent = await self.client.post("/api/work-auth/email/send-code", headers=WORK_CSRF)
+            self.assertEqual(sent.status_code, 200, sent.text)
+            self.assertEqual(sent.json(), {"ok": True, "alreadyConfirmed": False})
+            self.assertEqual(len(self.codes), 1)
+            wrong = "000000" if self.codes[-1] != "000000" else "111111"
+            bad = await self.client.post("/api/work-auth/email/confirm", json={"code": wrong}, headers=WORK_CSRF)
+            self.assertEqual(bad.status_code, 400, bad.text)
+            ok = await self.client.post(
+                "/api/work-auth/email/confirm", json={"code": self.codes[-1]}, headers=WORK_CSRF
+            )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json(), {"user": {"email": user.email, "emailVerified": True}})
+        stored = await self.db.user.find_unique(where={"id": user.id})
+        self.assertIsNotNone(stored.emailVerifiedAt)
+        self.assertIsNone(stored.personalUsedAt)  # confirming for work is not using vournal life
+        self.assertIsNone(stored.trialEndsAt)  # and never starts the Plus free months
+        self.assertIsNone(stored.planSource)
+        self.assertIsNone(await self.db.usersettings.find_unique(where={"userId": user.id}))
+        with patch.dict(os.environ, {"WORK_TOKEN_PRIVATE_KEY": _private_pem()}):
+            minted = await self.client.post("/api/work-auth/token", headers=WORK_CSRF)
+        self.assertEqual(minted.status_code, 200, minted.text)
+        self.assertIs(self._claims(minted.json()["token"])["emailVerified"], True)
+
+    async def test_send_code_for_a_confirmed_account_sends_nothing(self):
+        from datetime import datetime, timezone
+
+        user = await self._user(emailVerifiedAt=datetime.now(timezone.utc))
+        await self._work_login(user)
+        with patch("app.email.send_verification_code", self._capture):
+            sent = await self.client.post("/api/work-auth/email/send-code", headers=WORK_CSRF)
+        self.assertEqual(sent.json(), {"ok": True, "alreadyConfirmed": True})
+        self.assertEqual(self.codes, [])
+
+    async def test_email_routes_need_a_work_session_and_the_csrf_header(self):
+        self.assertEqual(
+            (await self.client.post("/api/work-auth/email/send-code", headers=WORK_CSRF)).status_code, 401
+        )
+        self.assertEqual(
+            (await self.client.post("/api/work-auth/email/confirm", json={"code": "1"}, headers=WORK_CSRF)).status_code,
+            401,
+        )
+        user = await self._legacy_user()
+        await self._work_login(user)
+        self.assertEqual((await self.client.post("/api/work-auth/email/send-code")).status_code, 403)
+        self.assertEqual((await self.client.post("/api/work-auth/email/confirm", json={"code": "1"})).status_code, 403)
+
+    async def test_send_code_is_limited_to_three_an_hour(self):
+        user = await self._legacy_user()
+        await self._work_login(user)
+        with patch("app.email.send_verification_code", self._capture):
+            codes = [
+                (await self.client.post("/api/work-auth/email/send-code", headers=WORK_CSRF)).status_code
+                for _ in range(4)
+            ]
+        self.assertEqual(codes, [200, 200, 200, 429])
+
+    async def test_confirm_has_its_own_twenty_per_fifteen_minutes(self):
+        from app.auth import _issue_tokens
+
+        user = await self._legacy_user()
+        await self._work_login(user)
+        tries = [
+            (await self.client.post("/api/work-auth/email/confirm", json={"code": "x"}, headers=WORK_CSRF)).status_code
+            for _ in range(21)
+        ]
+        self.assertEqual(tries[:20], [400] * 20)
+        self.assertEqual(tries[20], 429)
+        # The app's own /auth/email/confirm keeps its own limit (a separate slowapi name).
+        bearer = {"Authorization": f"Bearer {(await _issue_tokens(user.id)).accessToken}"}
+        app_try = await self.client.post("/auth/email/confirm", json={"code": "x"}, headers=bearer)
+        self.assertEqual(app_try.status_code, 400, app_try.text)
+
+    # --- M5: another tab's fresh token counts only within the same audience -------------
+
+    async def test_a_spent_work_token_is_not_excused_by_a_fresh_personal_one(self):
+        user = await self._user()
+        await self._work_login(user)
+        spent = self.client.cookies.get("work_rt")
+        out = await self.client.post("/api/work-auth/logout", headers=WORK_CSRF)  # revokes it, issues nothing
+        self.assertEqual(out.status_code, 200, out.text)
+        life = await self.client.post(
+            "/api/auth/login", json={"email": user.email, "password": PASSWORD}, headers=LIFE_CSRF
+        )
+        self.assertEqual(life.status_code, 200, life.text)  # a fresh personal token, same generation
+        replay = await self.client.post(
+            "/api/work-auth/refresh", headers=WORK_CSRF, cookies={"work_rt": spent}
+        )
+        self.assertEqual(replay.status_code, 401, replay.text)
+
+    async def test_a_work_token_spent_by_another_work_tab_is_still_excused(self):
+        user = await self._user()
+        await self._work_login(user)
+        spent = self.client.cookies.get("work_rt")
+        rotated = await self.client.post("/api/work-auth/refresh", headers=WORK_CSRF)
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        replay = await self.client.post(
+            "/api/work-auth/refresh", headers=WORK_CSRF, cookies={"work_rt": spent}
+        )
+        self.assertEqual((replay.status_code, replay.json()), (200, {"ok": True}))
+
 
 if __name__ == "__main__":
     unittest.main()
